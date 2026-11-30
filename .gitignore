@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+/pseudocode-translator/
+# runtime state and secrets never belong here
+*.log
+.env

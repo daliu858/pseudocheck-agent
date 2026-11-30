@@ -1,0 +1,42 @@
+{
+  "_comment": "Excerpt of a QwenPaw agent.json for PseudoCheck. Fill app_id / client_secret from https://q.qq.com and never commit real values. deploy/configure_qwenpaw.py writes the mcp, tools and active_model parts for you.",
+  "channels": {
+    "qq": {
+      "enabled": true,
+      "filter_tool_messages": true,
+      "filter_thinking": true,
+      "dm_policy": "open",
+      "group_policy": "open",
+      "app_id": "<YOUR_QQ_BOT_APP_ID>",
+      "client_secret": "<YOUR_QQ_BOT_CLIENT_SECRET>",
+      "markdown_enabled": false,
+      "max_reconnect_attempts": -1,
+      "ack_message": "⏳ Processing..."
+    }
+  },
+  "mcp": {
+    "clients": {
+      "pseudocheck": {
+        "name": "pseudocheck",
+        "enabled": true,
+        "transport": "stdio",
+        "command": "python",
+        "args": ["-m", "pseudocheck.mcp_server"],
+        "env": {"PSEUDOCODE_COMPILER_ROOT": "<PATH>/pseudocode-translator", "PYTHONIOENCODING": "utf-8"},
+        "cwd": "<PATH>/pseudocheck-agent"
+      }
+    }
+  },
+  "tools": {
+    "builtin_tools": {
+      "execute_shell_command": {"enabled": false},
+      "read_file": {"enabled": false},
+      "write_file": {"enabled": false},
+      "edit_file": {"enabled": false},
+      "browser_use": {"enabled": false},
+      "desktop_screenshot": {"enabled": false},
+      "get_current_time": {"enabled": true}
+    }
+  },
+  "active_model": {"provider_id": "kimi-cn", "model": "kimi-k3.1-pro"}
+}
