@@ -1,8 +1,10 @@
 """Check a student's pseudocode: compile it, decide the next step, run it.
 
-``check(code, inputs, files)`` returns a JSON-ready dict.  Its ``action``
-tells the chat model what happens next, and ``report`` is a plain-text
-rendering ready to send on QQ (which shows Markdown literally):
+``check(code, inputs, files)`` returns a JSON-ready dict for the chat model:
+
+``action``       what happened (below)
+``report``       plain text for the student (see report.py)
+``instruction``  what the model should do next
 
 ``syntax_error``     compiler errors; nothing runs
 ``need_input``       the program reads INPUT; ask for the values
@@ -18,7 +20,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import compiler_bridge, safety
+from . import compiler_bridge, diagnosis, report, safety
 from .analysis import Entrypoint, find_entrypoint, input_variables
 from .compiler_bridge import Compilation, Diagnostic
 
@@ -30,11 +32,10 @@ MAX_FILE_CHARS = 32_000
 MAX_FILE_NAME_CHARS = 64
 TIMEOUT_SECONDS = 3.0
 MAX_OUTPUT_BYTES = 16 * 1024
-# What fits comfortably in one QQ message.
-REPORT_MAX_LINES = 40
-REPORT_MAX_CHARS = 1_500
 
-_SEND_REPORT = "Send `report` to the student unchanged, then add"
+_SEND = "Send `report` to the student unchanged, then add"
+_ASK_AGAIN = ("When the student answers, split the values (commas, spaces or new lines) and "
+              "call check_pseudocode again with the same code and them as `inputs`")
 
 
 def check(code: str, inputs: list | None = None, files: dict | None = None) -> dict:
@@ -46,35 +47,31 @@ def check(code: str, inputs: list | None = None, files: dict | None = None) -> d
     """
     problem = _validate(code, inputs, files)
     if problem:
-        return {"action": "invalid_request", "error": problem,
-                "report": f"⚠️ {problem}",
+        return {"action": "invalid_request", "error": problem, "report": f"⚠️ {problem}",
                 "instruction": "Tell the student what is wrong with the request, in one sentence."}
 
-    try:
-        compilation = compiler_bridge.compile_source(code)
-    except Exception as exc:  # a compiler crash must not take the tool down
-        compilation = Compilation(None, "", (Diagnostic(
-            "error", 1, 1, f"Compiler failed safely: {type(exc).__name__}: {exc}",
-            "Reduce the code to a minimal example."),), ())
+    compilation = _compile(code)
     errors = compilation.errors + safety.identifier_violations(compilation)
     if errors or compilation.ast is None:
-        return _syntax_error(errors, compilation.warnings)
+        return _syntax_error(errors, compilation.warnings, code)
 
     entrypoint = find_entrypoint(compilation.ast)
     variables = input_variables(compilation.ast)
     values = [str(v) for v in (inputs or [])]
     if entrypoint and entrypoint.parameters and not values:
-        return _need_params(entrypoint, compilation)
+        return _result("need_params", compilation, entrypoint=entrypoint.runner_payload(),
+                       report=report.need_params(entrypoint),
+                       instruction=f"{_SEND} nothing else. {_ASK_AGAIN}, in parameter order.")
     if variables and not values:
-        return _need_input(variables, compilation)
+        return _result("need_input", compilation, input_vars=variables,
+                       report=report.need_input(variables),
+                       instruction=f"{_SEND} nothing else. {_ASK_AGAIN}.")
 
     python = _program_part(compilation.python)
     if not safety.runner_is_contained():
-        return _result("compile_only", compilation, python=python, report=_join([
-            "✅ Syntax is valid.", _warnings_text(compilation.warnings),
-            "🐍 Python:", _clip(python),
-            "(Running programs is switched off on this bot right now.)"]),
-            instruction=f"{_SEND_REPORT} one sentence: running is temporarily disabled.")
+        return _result("compile_only", compilation, python=python,
+                       report=report.compile_only(python, compilation.warnings),
+                       instruction=f"{_SEND} one sentence: running is temporarily disabled.")
 
     run, files_after = _run(compilation.python, values, entrypoint, files,
                             reads_files="OPENFILE" in code.upper())
@@ -86,113 +83,42 @@ def check(code: str, inputs: list | None = None, files: dict | None = None) -> d
         "executed", compilation, python=python,
         run_ok=run_ok, output=output, runtime_error=runtime_error,
         timed_out=run["timedOut"], truncated=run["truncated"], files_after=files_after,
-        report=_executed_report(compilation, python, output, run, runtime_error, files_after),
-        instruction=(f"{_SEND_REPORT} at most two short sentences on what the program does."
-                     if run_ok else
-                     f"{_SEND_REPORT} a plain-words explanation of the runtime error and one fix."),
+        report=report.executed(python=python, output=output, warnings=compilation.warnings,
+                               runtime_error=runtime_error, seconds=run.get("elapsedMs", 0) / 1000,
+                               truncated=run["truncated"], files_after=files_after),
+        instruction=(f"{_SEND} at most two short sentences on what the program does." if run_ok
+                     else f"{_SEND} a plain-words explanation of the runtime error and one fix."),
     )
 
 
-# ── results ──
+def _compile(code: str) -> Compilation:
+    try:
+        return compiler_bridge.compile_source(code)
+    except Exception as exc:  # a compiler crash must not take the tool down
+        return Compilation(None, "", (Diagnostic(
+            "error", 1, 1, f"Compiler failed safely: {type(exc).__name__}: {exc}",
+            "Reduce the code to a minimal example."),), ())
+
 
 def _result(action: str, compilation: Compilation, **fields) -> dict:
-    return {
-        "action": action,
-        "warnings": [_diagnostic_dict(w) for w in compilation.warnings],
-        **fields,
-    }
+    return {"action": action,
+            "warnings": [diagnosis.Problem(w).as_dict() for w in compilation.warnings],
+            **fields}
 
 
-def _syntax_error(errors: list[Diagnostic], warnings: list[Diagnostic]) -> dict:
-    if not errors:  # no AST but no diagnostic: should not happen, but say something useful
+def _syntax_error(errors: list[Diagnostic], warnings: list[Diagnostic], code: str) -> dict:
+    if not errors:  # no AST and no diagnostic: should not happen, but say something useful
         errors = [Diagnostic("error", 1, 1, "The program could not be parsed.")]
-    lines = [f"❌ {len(errors)} error{'s' if len(errors) != 1 else ''}:"]
-    for error in errors:
-        lines.extend(_diagnostic_lines(error))
-    if warnings:
-        lines.append(_warnings_text(warnings))
+    problems = diagnosis.explain(errors, code, lambda source: _compile(source).errors)
     return {
         "action": "syntax_error",
-        "errors": [_diagnostic_dict(e) for e in errors],
-        "warnings": [_diagnostic_dict(w) for w in warnings],
-        "report": "\n".join(lines),
-        "instruction": (f"{_SEND_REPORT} a corrected version of only the wrong lines. "
-                        "Do not run the code and do not show Python."),
+        "errors": [p.as_dict() for p in problems],
+        "warnings": [diagnosis.Problem(w).as_dict() for w in warnings],
+        "report": report.syntax_errors(problems, warnings),
+        "instruction": (f"{_SEND} a corrected version of only the wrong lines. Errors marked "
+                        "knock_on usually disappear once the first error is fixed. Do not run "
+                        "the code and do not show Python."),
     }
-
-
-def _need_params(entrypoint: Entrypoint, compilation: Compilation) -> dict:
-    params = "\n".join(f"  {p.name} : {p.type}" for p in entrypoint.parameters)
-    return _result(
-        "need_params", compilation,
-        entrypoint=entrypoint.runner_payload(),
-        report=(f"✅ Syntax is valid.\n{entrypoint.signature()} is never called, so "
-                f"give me a test value for each parameter:\n{params}"),
-        instruction=(f"{_SEND_REPORT} nothing else. When the student answers, call "
-                     "check_pseudocode again with the same code and the values as `inputs`, "
-                     "in parameter order."),
-    )
-
-
-def _need_input(variables: list[str], compilation: Compilation) -> dict:
-    return _result(
-        "need_input", compilation,
-        input_vars=variables,
-        report=("✅ Syntax is valid.\nThe program reads INPUT into: "
-                f"{', '.join(variables)}\nSend the values to type, in order "
-                "(a loop may need several), e.g. 5, 10, -1"),
-        instruction=(f"{_SEND_REPORT} nothing else. When the student answers, split the values "
-                     "(commas, spaces or new lines) and call check_pseudocode again with the "
-                     "same code and them as `inputs`."),
-    )
-
-
-def _executed_report(compilation, python, output, run, runtime_error, files_after) -> str:
-    seconds = run.get("elapsedMs", 0) / 1000
-    if runtime_error:
-        head = f"⚠️ Stopped with an error: {runtime_error}"
-    else:
-        head = f"✅ Ran successfully ({seconds:.2f} s)."
-    parts = [head, _warnings_text(compilation.warnings), "🐍 Python:", _clip(python),
-             "▶️ Output:", _clip(output.rstrip("\n")) or "(no output)"]
-    if run["truncated"]:
-        parts.append("(Output was cut off at the size limit.)")
-    for name, content in files_after.items():
-        parts.extend([f"📄 {name}:", _clip(content.rstrip("\n")) or "(empty)"])
-    return _join(parts)
-
-
-def _join(parts: list[str]) -> str:
-    return "\n".join(part for part in parts if part)
-
-
-def _diagnostic_lines(diagnostic: Diagnostic) -> list[str]:
-    lines = [f"Line {diagnostic.line}: {diagnostic.message}"]
-    if diagnostic.source_line and diagnostic.source_line.strip():
-        lines.append(f"  > {diagnostic.source_line.strip()}")
-    if diagnostic.suggestion:
-        lines.append(f"  💡 {diagnostic.suggestion}")
-    return lines
-
-
-def _warnings_text(warnings: list[Diagnostic]) -> str:
-    if not warnings:
-        return ""
-    lines = ["⚠️ Warnings:"]
-    for warning in warnings:
-        lines.extend(_diagnostic_lines(warning))
-    return "\n".join(lines)
-
-
-def _diagnostic_dict(d: Diagnostic) -> dict:
-    return {"line": d.line, "column": d.column, "message": d.message, "suggestion": d.suggestion}
-
-
-def _clip(text: str) -> str:
-    lines = text.split("\n")
-    clipped = "\n".join(lines[:REPORT_MAX_LINES])[:REPORT_MAX_CHARS]
-    hidden = len(text) - len(clipped)
-    return clipped + (f"\n… ({hidden} more characters)" if hidden > 0 else "")
 
 
 # ── running ──

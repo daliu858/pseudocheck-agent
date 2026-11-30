@@ -16,9 +16,11 @@ QQ open platform
        ├─ model: any OpenAI-compatible model that reads images (default Kimi K3.1 Pro)
        └─ agent prompts                                    agent/
             └─ one MCP tool: check_pseudocode              pseudocheck/mcp_server.py
-                 └─ checker: what to do next + QQ report   pseudocheck/checker.py
-                      ├─ safety layer                      pseudocheck/safety.py
-                      ├─ program facts (entrypoint, INPUT) pseudocheck/analysis.py
+                 └─ checker: decides the next step          pseudocheck/checker.py
+                      ├─ diagnosis: which errors matter     pseudocheck/diagnosis.py
+                      ├─ report: plain text for QQ          pseudocheck/report.py
+                      ├─ safety layer                       pseudocheck/safety.py
+                      ├─ program facts (entrypoint, INPUT)  pseudocheck/analysis.py
                       └─ compiler_bridge ──import──▶ PRISM: compiler + ide.runner
 ```
 
@@ -35,6 +37,21 @@ The tool returns a plain-text `report` that is ready for QQ (QQ shows
 Markdown literally), plus an `instruction`. The model sends the report and
 adds at most a few sentences. Replies stay consistent and short, and the
 model generates less text, so answers come back faster.
+
+Syntax errors are presented for beginners:
+
+```text
+❌ 1 error:
+Line 3: Expected 'THEN' after IF condition (at the end of this line).
+  > IF x > 3
+(The compiler also reported 1 more error after this, probably caused by it.)
+```
+
+A token missing at the end of a line is shown on that line, not on the next
+line where the parser noticed it. Errors caused by an earlier one are
+recognised by trial repair: PseudoCheck fixes the first error the obvious
+way (insert the missing `THEN`, drop a stray `ENDIF`), compiles again, and
+any later error that disappears is counted as a knock-on, not listed.
 
 ## Safety
 

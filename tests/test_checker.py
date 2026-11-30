@@ -8,7 +8,7 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from pseudocheck import checker, safety
+from pseudocheck import checker, report, safety
 from pseudocheck.compiler_bridge import Compilation
 
 RUNNING_TOTAL = """\
@@ -42,11 +42,13 @@ class CheckerTests(unittest.TestCase):
         self.assertIn("✅ Ran successfully", result["report"])
         self.assertIn("42", result["report"])
 
-    def test_syntax_error_report_quotes_the_line(self):
+    def test_syntax_error_report_points_at_the_line_to_fix(self):
         result = checker.check("DECLARE x : INTEGER\nIF x > 1\n  OUTPUT x\nENDIF")
         self.assertEqual(result["action"], "syntax_error")
-        self.assertIn("Expected 'THEN'", result["report"])
-        self.assertIn("> OUTPUT x", result["report"])
+        self.assertIn("Line 2: Expected 'THEN'", result["report"])
+        self.assertIn("> IF x > 1", result["report"])
+        self.assertTrue(result["report"].startswith("❌ 1 error:"))  # ENDIF is a knock-on
+        self.assertNotIn("A statement must start with", result["report"])
         self.assertNotIn("python", result)
 
     def test_input_is_asked_for_then_echoed(self):
@@ -100,7 +102,7 @@ class CheckerTests(unittest.TestCase):
         self.assertTrue(result["run_ok"])
         self.assertIn("500", result["output"])
         self.assertIn("more characters", result["report"])
-        self.assertLess(len(result["report"]), 4 * checker.REPORT_MAX_CHARS)
+        self.assertLess(len(result["report"]), 4 * report.MAX_CHARS)
 
     def test_bad_requests_are_refused(self):
         self.assertEqual(checker.check("")["action"], "invalid_request")
