@@ -77,36 +77,91 @@ Student messages, photos included, go to the model provider.
 
 ## Run your own (bring your own keys)
 
-No credentials are included or shared. You need your own QQ bot
-(`app_id` / `client_secret` from <https://q.qq.com>) and your own API key.
+No credentials are included or shared. To run your own PseudoCheck you
+need:
+
+1. **A computer that stays on**, with Python 3.10–3.13 and git. The bot
+   is online only while it runs.
+2. **Your own QQ bot.** Create one on the QQ Open Platform
+   (<https://q.qq.com>) and copy its **AppID** and **AppSecret**. Check
+   the platform's rules on which users and groups can reach the bot.
+3. **Your own model API key.** The default is Moonshot's Kimi K3.1 Pro.
+   It must be a model that reads images, so students can send photos. Any
+   OpenAI-compatible model that does can be chosen in the web console.
+
+### Install and configure
+
+The three repositories go side by side:
 
 ```bash
-# side by side
-git clone https://github.com/daliu858/pseudocode-translator.git
-git clone https://github.com/daliu858/pseudocheck-agent.git
-git clone -b pseudocheck https://github.com/daliu858/CoPaw.git
-python -m pip install -e CoPaw        # Python 3.10-3.13; provides qwenpaw and mcp
-qwenpaw init
+git clone https://github.com/daliu858/pseudocode-translator.git  # the compiler
+git clone https://github.com/daliu858/pseudocheck-agent.git      # this agent
+git clone -b pseudocheck https://github.com/daliu858/CoPaw.git   # the agent runtime
+python -m pip install -e CoPaw          # provides the qwenpaw command and mcp
+qwenpaw init --defaults --accept-security
+```
 
-# put the QQ app_id / client_secret into the agent's qq channel
-# (see deploy/config.example.json), then, with QwenPaw stopped:
-export MOONSHOT_API_KEY=sk-...        # Windows: set MOONSHOT_API_KEY=sk-...
+Then, with QwenPaw not running:
+
+```bash
+export MOONSHOT_API_KEY=sk-...          # your model key
+export QQ_BOT_SECRET=...                # your QQ bot's AppSecret
 python pseudocheck-agent/deploy/configure_qwenpaw.py \
     --workspace ~/.qwenpaw/workspaces/default \
-    --compiler-root pseudocode-translator
-
+    --compiler-root pseudocode-translator \
+    --qq-app-id 1234567890              # your QQ bot's AppID
 QWENPAW_COMMAND_ADMINS=none qwenpaw app --host 127.0.0.1 --port 8088
 ```
 
-`configure_qwenpaw.py` copies the prompts, registers the MCP server, turns off
-the other tools and skills, makes QQ reconnect forever and selects the
-model (`--provider` / `--model` to use another one).
+In Windows PowerShell:
 
-On Windows, `deploy/windows/run-supervised.ps1` restarts the app whenever it
-exits and keeps rotating logs. `register-task.ps1` starts it at logon, hidden
-and with no time limit, also on battery, and a 5-minute watchdog trigger
-brings the supervisor back if it is killed. `stop-supervised.ps1` stops
-everything.
+```powershell
+$env:MOONSHOT_API_KEY = "sk-..."
+$env:QQ_BOT_SECRET = "..."
+python pseudocheck-agent\deploy\configure_qwenpaw.py `
+    --workspace $HOME\.qwenpaw\workspaces\default `
+    --compiler-root pseudocode-translator --qq-app-id 1234567890
+$env:QWENPAW_COMMAND_ADMINS = "none"
+qwenpaw app --host 127.0.0.1 --port 8088
+```
+
+`configure_qwenpaw.py` does the rest:
+- copies the prompts and enables the `pseudocode_compiler` skill;
+- registers the MCP tool and turns off every other tool and skill;
+- skips QwenPaw's first-run "who am I?" conversation;
+- connects QQ with automatic reconnection;
+- stores the key encrypted and selects the model.
+
+It ends with a list of anything still missing. Run it again at any time;
+it backs up `agent.json` and `skill.json` first. Use `--provider` and
+`--model` to choose another built-in provider.
+
+To check the bot before telling anyone about it, open
+<http://127.0.0.1:8088/> and send some pseudocode in the web console, or
+send it a message on QQ.
+
+### Good to know
+
+- **Why the CoPaw fork:** the fork adds the slash-command gate and handles
+  image-only QQ messages. Upstream QwenPaw also runs PseudoCheck, but then
+  anyone on QQ can use `/model` or `/daemon` and switch your model or
+  read your logs.
+- **`QWENPAW_COMMAND_ADMINS`:** `none` means nobody on QQ may run admin
+  commands. To manage the bot from QQ, list your QQ user id instead. On
+  Windows an empty variable counts as unset, which turns the gate off, so
+  always write `none`, not an empty value.
+- **An older `~/.copaw` folder:** QwenPaw then uses it instead of
+  `~/.qwenpaw`, so pass `--workspace ~/.copaw/workspaces/default`.
+- **Cost:** each student message is one or two model calls. With Kimi
+  K3.1 Pro that came to roughly CNY 0.04 per message on the author's bot.
+- **Keeping it running:** on Windows, `deploy/windows/run-supervised.ps1`
+  restarts the app whenever it exits and rotates the logs.
+  `register-task.ps1` starts it at logon: hidden, with no time limit and
+  also on battery, plus a 5-minute watchdog that brings the supervisor back
+  if it is killed. `stop-supervised.ps1` stops everything. On Linux, use a
+  systemd service or tmux (no script provided).
+- **Updating:** `git pull` in `pseudocode-translator` or `pseudocheck-agent`,
+  then restart QwenPaw.
 
 ## Try it without QQ
 
